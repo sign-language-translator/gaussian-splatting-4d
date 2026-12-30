@@ -1,12 +1,12 @@
 """An anatomical hand fitted to all cameras over a whole run of frames.
 
-The hand can only move the way a hand does: a rigid palm, fixed bone lengths,
-and four fingers that each bend in one plane (two hinge joints and a knuckle
-that also spreads sideways). Joint ranges are limited and the last finger joint
-tends to follow the middle one. Noise that would break these rules cannot be
-represented. What remains is smoothed over time on the joint angles, gently
-enough for quick movements: all frames are solved together, so a change is
-believed when the cameras keep supporting it.
+Bone lengths are fixed (measured per person and hand, from the data) and each of
+the four long fingers bends in one plane: a knuckle that bends and spreads, and
+two hinge joints. The ring and little finger side of the palm can cup. The
+joint ranges are wider than human ones, so they only rule out gross errors, and
+no joint is tied to another: any pose inside them is as good as any other.
+What is left is smoothed over time on the joint angles; all frames are solved
+together, so a change is believed when the cameras keep supporting it.
 
 Points are in MediaPipe's order: wrist, thumb (4), then index, middle, ring,
 pinky (MCP, PIP, DIP, TIP).
@@ -18,19 +18,21 @@ PALM = [0, 1, 5, 9, 13, 17]                      # points that move as one rigid
 FINGERS = [5, 9, 13, 17]                         # MCP of each long finger
 
 # parameters of one frame: rotation step, position, 4x(spread, mcp, pip, dip),
-# thumb (two directions, twist, mcp, ip), then a 2D offset per camera
-ROT, POS, ANG, THUMB, NQ = slice(0, 3), slice(3, 6), slice(6, 22), slice(22, 27), 27
+# thumb (two directions, twist, mcp, ip, mcp sideways), palm cup (ring, pinky),
+# then a 2D offset per camera
+ROT, POS, ANG, THUMB, CUP = slice(0, 3), slice(3, 6), slice(6, 22), slice(22, 28), slice(28, 30)
+NQ = 30
 DEG = np.pi / 180
-SPREAD, MCP, PIP, DIP = 6, 7, 8, 9               # first finger; others follow every 4
 
-LOW = np.r_[np.tile([-25, -40, -12, -20], 4), [-70, -70, -90, -30, -40]] * DEG
-HIGH = np.r_[np.tile([25, 100, 115, 90], 4), [70, 70, 90, 80, 90]] * DEG
-REST = np.r_[np.tile([0, 20, 25, 15], 4), [0, 0, 0, 15, 15]] * DEG
-REST_SIGMA = np.r_[np.tile([10, 70, 70, 70], 4), [35, 35, 30, 45, 45]] * DEG
+LOW = np.r_[np.tile([-35, -45, -20, -30], 4), [-75, -75, -100, -40, -50, -35], [-15, -15]] * DEG
+HIGH = np.r_[np.tile([35, 115, 120,  95], 4), [75, 75, 100, 90, 100, 35], [30, 45]] * DEG
+REST = np.r_[np.tile([0, 20, 25, 15], 4), [0, 0, 0, 15, 15, 0], [0, 0]] * DEG
+# very weak: only decides what the cameras cannot see at all
+REST_SIGMA = np.r_[np.tile([40, 120, 120, 120], 4), [60, 60, 60, 90, 90, 25], [20, 25]] * DEG
 
 # how much each quantity normally changes its velocity between two frames at 30 fps
-ACC_ROT, ACC_POS, ACC_OFFSET_PX = 0.09, 0.008, 1.5
-ACC_ANG = np.r_[np.tile([4, 9, 10, 10], 4), [6, 6, 6, 9, 9]] * DEG
+ACC_ROT, ACC_POS, ACC_OFFSET_PX = 0.27, 0.008, 1.5
+ACC_ANG = np.r_[np.tile([6, 9, 10, 10], 4), [6, 6, 6, 9, 9, 6], [4, 4]] * DEG
 
 
 def _unit(v):
@@ -102,21 +104,27 @@ class Hand:
 
     # ------------------------------------------------------------ forward model
     def points(self, q, R0):
-        """(F,27+) parameters and (F,3,3) base rotations -> (F,21,3)"""
+        """(F,30+) parameters and (F,3,3) base rotations -> (F,21,3)"""
         F = len(q)
         R = R0 @ _rodrigues(q[:, ROT])
         local = np.zeros((F, 21, 3))
-        local[:, PALM] = self.template
+        palm = np.tile(self.template, (F, 1, 1))
+        cup = q[:, CUP]                                  # ring and pinky metacarpals
+        for j, k in enumerate((4, 5)):
+            reach = np.linalg.norm(self.template[k, :2])
+            palm[:, k, :2] *= np.cos(cup[:, j])[:, None]
+            palm[:, k, 2] += self.flex * reach * np.sin(cup[:, j])
+        local[:, PALM] = palm
         ang = q[:, ANG].reshape(F, 4, 4)
         n = self.normal
         d = (np.cos(ang[..., :1]) * self.d + np.sin(ang[..., :1]) * self.side_axis)
         bend = np.cumsum(ang[..., 1:], axis=2)                                  # (F,4,3)
         seg = (np.cos(bend)[..., None] * d[:, :, None, :]
                + np.sin(bend)[..., None] * n) * self.bones[None, :, :, None]
-        chain = self.template[2:][None, :, None, :] + np.cumsum(seg, axis=2)
+        chain = palm[:, 2:][:, :, None, :] + np.cumsum(seg, axis=2)
         for i, m in enumerate(FINGERS):
             local[:, m + 1:m + 4] = chain[:, i]
-        a, b, twist, g1, g2 = np.moveaxis(q[:, THUMB], 1, 0)
+        a, b, twist, g1, g2, side = np.moveaxis(q[:, THUMB], 1, 0)
         # metacarpal direction, then the two hinge joints in one plane
         u = _unit(self.t0 + np.tan(np.clip(a, -1.3, 1.3))[:, None] * self.t1
                   + np.tan(np.clip(b, -1.3, 1.3))[:, None] * self.t2)
@@ -125,8 +133,10 @@ class Hand:
         h = np.cos(twist)[:, None] * h + np.sin(twist)[:, None] * np.cross(u, h)
         p = self.template[1] + u * self.thumb[0]
         local[:, 2] = p
+        across = np.cross(u, h)
+        out = np.cos(side)[:, None] * u + np.sin(side)[:, None] * across
         for i, total in enumerate((g1, g1 + g2)):
-            p = p + (np.cos(total)[:, None] * u + np.sin(total)[:, None] * h) * self.thumb[i + 1]
+            p = p + (np.cos(total)[:, None] * out + np.sin(total)[:, None] * h) * self.thumb[i + 1]
             local[:, 3 + i] = p
         return q[:, None, POS] + local @ np.swapaxes(R, 1, 2)
 
@@ -177,8 +187,9 @@ def fit_sequence(cams, hand, rough, views, anchors, dt_ms, smoothing=1.0, sigma_
     rate = (dt_ms / (1000 / 30)) ** 2 / smoothing               # allowed change per frame
     acc = np.r_[np.full(9, ACC_ROT), np.full(3, ACC_POS), ACC_ANG] * rate
     acc_all = np.r_[acc, np.repeat(ACC_OFFSET_PX * px, 2)]
+    end = 12 + NQ - 6                           # rotation (9) + position, then angles
     groups = [range(0, 12)] + [range(12 + 4 * i, 16 + 4 * i) for i in range(4)] \
-        + [range(28, 33), range(33, 33 + 2 * C)]
+        + [range(28, 34), range(34, end), range(end, end + 2 * C)]
 
     def features(q):                            # what is smoothed over time
         R = R0 @ _rodrigues(q[:, ROT])
@@ -199,8 +210,7 @@ def fit_sequence(cams, hand, rough, views, anchors, dt_ms, smoothing=1.0, sigma_
                       q[:, NQ:] / (sigma_offset * np.repeat(px, 2)),
                       (a - REST) / REST_SIGMA,
                       np.maximum(a - HIGH, 0) / (4 * DEG),
-                      np.maximum(LOW - a, 0) / (4 * DEG),
-                      (q[:, DIP:22:4] - 0.67 * q[:, PIP:22:4]) / (15 * DEG)]
+                      np.maximum(LOW - a, 0) / (4 * DEG)]
         return r2, r3, other
 
     def weights(r2, r3):                        # robust: outlying points count less

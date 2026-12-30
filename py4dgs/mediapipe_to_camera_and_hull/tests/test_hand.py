@@ -43,7 +43,7 @@ class Cameras:
 
 
 def truth(rng):
-    """(T,21,3) a right hand, and the frames of each phase"""
+    """(T,21,3) a left hand, and the frames of each phase"""
     deg = np.pi / 180
     base = np.array([[0, 0, 0], [-.028, .026, .012], [-.026, .090, 0], [-.003, .093, 0],
                      [.019, .087, 0], [.038, .076, 0]])
@@ -135,7 +135,7 @@ if __name__ == "__main__":
     X, stamps, phases = truth(rng)
     views = observe(cams, X, rng)
     rough, anchors, bones = rough_fits(cams, X, views, rng)
-    model = H.fit_sequence(cams, H.Hand(rough, bones, "right"), rough, views, anchors, 1000 / FPS)
+    model = H.fit_sequence(cams, H.Hand(rough, bones, "left"), rough, views, anchors, 1000 / FPS)
     for label, got in (("per frame fit", rough), ("anatomical fit", model)):
         for name, (err, jitter, kept) in score(X, got, phases).items():
             extra = "" if np.isnan(kept) else f"   motion recovered {kept:.2f}"

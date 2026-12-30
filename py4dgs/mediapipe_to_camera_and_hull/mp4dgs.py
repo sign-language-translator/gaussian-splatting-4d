@@ -134,7 +134,7 @@ class Config:
     hint_sigma_deg: float = 45.0      # azimuth prior from camera names, 0 disables
     smooth_window: int = 5
     hand_smoothing: float = 1.0       # skeleton export: higher = steadier hands, less detail
-    lip_threshold: float = 3.0        # skeleton export: lip motion above this many noise
+    face_threshold: float = 2.0       # skeleton export: face motion above this many noise
                                       # levels is left unsmoothed (large = always smooth)
     envelope: float = 1.6             # capsule radius factor bounding the hull
     windows: int = 6                  # for the camera noise analysis
@@ -1515,7 +1515,7 @@ def find_videos(inputs, names, videos):
 
 def run(inputs, out_dir, metadata=None, videos=None, cfg=None, scale=("none", None),
         up_mode="auto", max_frames=None, hull_every=1, reference=None, sync="auto",
-        camera_estimate="joint", dataset=False):
+        camera_estimate="joint", save_images=False):
     cfg = cfg or Config()
     if cfg.camera_motion != "static":
         raise NotImplementedError("moving cameras are not supported yet; only --camera-motion static")
@@ -1672,7 +1672,7 @@ def run(inputs, out_dir, metadata=None, videos=None, cfg=None, scale=("none", No
                 est["hull"]["silhouette_agreement"] = sil
             if i == 0:
                 write_colmap(out / "colmap", cams, P, col)
-                for c, n in enumerate(names):
+                for c, n in enumerate(names if save_images else []):
                     for sub, im in (("images", imgs[c]), ("masks", masks[c])):
                         if im is not None:
                             (out / "colmap" / sub).mkdir(exist_ok=True)
@@ -1683,7 +1683,7 @@ def run(inputs, out_dir, metadata=None, videos=None, cfg=None, scale=("none", No
         index.append(f"frames/{stem}.json")
         if (i + 1) % 20 == 0:
             print(f"  hull {i + 1}/{len(frames)}")
-    if dataset:
+    if save_images and videos:
         export_dataset(out, cams, frames, source, names, [f.timestamp_ms for f in frames])
 
     stats = temporal_stats([f.timestamp_ms for f in frames], Xs, errs, cams, frames, flags)
@@ -1735,7 +1735,7 @@ def run(inputs, out_dir, metadata=None, videos=None, cfg=None, scale=("none", No
         out / scene["skeleton_file"], [Path(p) for p in inputs], seqs, frames, cams,
         smoothed[:, :N_POSE], clean(scene), s, HAND_EDGES, cfg.smooth_window, log=log,
         hand_smoothing=cfg.hand_smoothing,
-        lip_threshold=cfg.lip_threshold)
+        face_threshold=cfg.face_threshold, raw_body=Xs[:, :N_POSE])
     (out / "scene.json").write_text(json.dumps(clean(scene), indent=1))
     log("done")
     return scene
@@ -1758,9 +1758,9 @@ def main(argv=None):
     ap.add_argument("--camera-estimate", choices=["joint", "average"], default="joint",
                     help="joint solve over the clip, or average of per-window solves")
     ap.add_argument("--weights", help='JSON overriding landmark weights, e.g. {"knee":0.2,"left_wrist":1}')
-    ap.add_argument("--no-dataset", action="store_true",
-                    help="skip the training set (images, masks, transforms.json); it is "
-                         "written by default when --videos is given")
+    ap.add_argument("--save-images", action="store_true",
+                    help="also write video frames and masks as jpg/png (dataset/ needs --videos, "
+                         "plus colmap/images and colmap/masks); large, so off by default")
     ap.add_argument("--diagnostics", action="store_true",
                     help="extra analysis not needed for 4DGS: noise over time, debug arrays, "
                          "body part labels, face points, figures in mp4dgs_viz.py")
@@ -1786,8 +1786,8 @@ def main(argv=None):
     ap.add_argument("--hand-smoothing", type=float, default=Config.hand_smoothing,
                     help="skeleton JSON: above 1 gives steadier hands, below 1 keeps more "
                          "quick finger motion (default 1)")
-    ap.add_argument("--lip-threshold", type=float, default=Config.lip_threshold,
-                    help="skeleton JSON: lower keeps more lip motion and jitter (default 3)")
+    ap.add_argument("--face-threshold", type=float, default=Config.face_threshold,
+                    help="skeleton JSON: lower keeps more face motion and jitter (default 2)")
     ap.add_argument("--max-frames", type=int)
     ap.add_argument("--hull-every", type=int, default=1)
     a = ap.parse_args(argv)
@@ -1807,10 +1807,10 @@ def main(argv=None):
                  per_camera_focal=a.per_camera_focal, voxel=a.voxel,
                  mask_dilate_px=a.mask_dilate_px, min_view_frac=a.min_view_frac,
                  calib_frames=a.calib_frames, silhouette_sigma=a.silhouette_sigma,
-                 starts=a.starts, diagnostics=a.diagnostics, hand_smoothing=a.hand_smoothing, lip_threshold=a.lip_threshold,
+                 starts=a.starts, diagnostics=a.diagnostics, hand_smoothing=a.hand_smoothing, face_threshold=a.face_threshold,
                  joint_weights=json.loads(Path(a.weights).read_text()) if a.weights else None)
     scene = run(a.inputs, a.out, a.metadata, a.videos, cfg, scale, a.up, a.max_frames, a.hull_every,
-                a.reference, a.sync, a.camera_estimate, bool(a.videos) and not a.no_dataset)
+                a.reference, a.sync, a.camera_estimate, a.save_images)
     print(f"\n{'cam':12}{'azim':>8}{'elev':>8}{'roll':>8}{'dist m':>8}{'focal':>8}{'reproj px':>11}")
     for c in scene["cameras"]:
         print(f"{c['name']:12}{c['azimuth_deg']:8.1f}{c['elevation_deg']:8.1f}{c['roll_deg']:8.1f}"

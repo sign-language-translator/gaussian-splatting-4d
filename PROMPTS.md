@@ -16,6 +16,7 @@
          2. [Message 2b.2: Recover lost fine hand motion](#message-2b2-recover-lost-fine-hand-motion)
          3. [Message 2b.3: Anatomy-aware finger denoising](#message-2b3-anatomy-aware-finger-denoising)
          4. [Message 2b.4: Verify natural motion is preserved](#message-2b4-verify-natural-motion-is-preserved)
+         5. [Message 2b.5: Overlay skeleton on video](#message-2b5-overlay-skeleton-on-video)
       4. [Chat 3: VGGT-Omega - Camera params and DepthMaps](#chat-3-vggt-omega---camera-params-and-depthmaps)
          1. [Message 3.1: VGGT-Omega experiment results](#message-31-vggt-omega-experiment-results)
          2. [Message 3.2: Inference notebook to script/module VGGT-Omega](#message-32-inference-notebook-to-scriptmodule-vggt-omega)
@@ -162,6 +163,21 @@ maybe the model's estimation noise can be distinguished from fine motion using t
 for the face, i am seeing noise now.. my dataset has <1% scenes with noticable/intended face gestures so i dont see any point of bringing out there micro-motions. also the face boundary, nose, eyebrows these cant have any sudden micro-movements anyway. i dont care about blinking either. only lips when talking seem like they would have mirco motions but my dataset has no speech although it is nice to be general. so for face, maybe the old pipeline is okay or maybe a separate higher detail-threshold for face?
 hands and fingers are more important in my dataset, so increasing the signal to noise ratio there is worth the effort (without overfitting to given examples obviously).
 i have attached 3 more scenes in a zip with small scale movements: bribery205 (0.666 - 1.23 sec, right-hand) , greenchili151 (1.6 - 2.0 sec, right-hand) , spring251 (1.37 - 1.87 sec, left-hand)
+
+#### Message 2b.4: Verify natural motion is preserved
+
+the results look nice on a few scenes that i evaluated qualitatively. i have questions about the rigidity that you mention that you've added now
+different people have different sized and shaped hands and individual hand bones, is that still reflected in the final output?
+the knuckle is itself not a hinge only because the fingers can spread out and come together. are you sure no unnatural constraints or limitations have been added to the hand model?
+the hand shake and forearm twist can be intentional by the performer, is that still preserved or smoothed out?
+sometimes people can intentionally form zig-zag finger poses where one joint is extended and the other is flexed. the idea i gave was just a proxy to detect unnatural jitter. would the intentional uncommon poses still pass through?
+for the face, different people obviously have different positions for the brows nose eyes etc relative to the head. is that still preserved? what do you mean the blinks are gone? i meant i dont care about putting too much effort in the lowering the noise in blinks. i dont want to just remove natural body information based on unnecesary hard rules.
+almost all of the frames now have a hand and/or face. what is happening to frames where there was no detection from any camera or many consecutive input frames with high noise or no detection?
+
+#### Message 2b.5: Overlay skeleton on video
+
+give me another module that takes the skeleton file and a video and creates a new video with the skeleton drawn on it, additional params like stride skip frames (same duration), speed up/down, crop specified corners or crop on a given hand (tracked) or face or a param to produce a grid instead
+if an original input landmarks file is specified, then just draw the image landmarks from it
 
 ### Chat 3: VGGT-Omega - Camera params and DepthMaps
 

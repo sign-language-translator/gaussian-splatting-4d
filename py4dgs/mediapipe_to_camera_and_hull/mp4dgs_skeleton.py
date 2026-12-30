@@ -2,24 +2,26 @@
 the input files. Runs after the pipeline; it reads the solved cameras and body
 and changes nothing else.
 
-Body: the smoothed skeleton of the pipeline.
+Body: the smoothed skeleton of the pipeline, except that quick movements of
+the arms are kept (see lively_arms).
 Hands: a rough fit per timestamp to every camera that sees the hand (fixed
 cameras, a 3D shape prior from MediaPipe, an anchor on the body wrist), then an
 anatomical hand fitted over time (mp4dgs_hand).
 Face: fitted per timestamp the same way, then head movement and expression are
-smoothed separately (see smooth_face).
+handled separately (see smooth_face).
 A part that cannot be supported by the observations is left as an empty list.
 """
 import json
 
 import numpy as np
-from scipy.ndimage import gaussian_filter1d, uniform_filter1d
+from scipy.ndimage import median_filter, uniform_filter1d
 
 import mp4dgs_temporal as tmp
 from mp4dgs_hand import Hand, _kabsch, fit_sequence
 from mp4dgs_height import scene_name
 
 HANDS = {"left": (slice(33, 54), 15, 13), "right": (slice(54, 75), 16, 14)}   # joints, wrist, elbow
+ARMS = ([13, 15, 17, 19, 21], [14, 16, 18, 20, 22])          # elbow and below, per side
 NOSE_TIP = 4                              # face mesh id that matches the pose nose
 FRUSTUM_DEPTH_M = 0.18
 
@@ -185,57 +187,93 @@ def face_views(cams, fr, body, records, ids):
 
 
 # ---------------------------------------------------------------- export
-def _gaussian(x, run, sigma):
-    return gaussian_filter1d(x[run], sigma, axis=0, mode="nearest") if sigma > 0 else x[run]
+def _runs(present, stamps, shortest):
+    have = np.flatnonzero(present)
+    if not len(have):
+        return []
+    dt = float(np.median(np.diff(stamps))) if len(stamps) > 1 else 1000 / 30
+    return [r for r in np.split(have, np.flatnonzero(np.diff(stamps[have]) > 1.5 * dt) + 1)
+            if len(r) >= shortest]
 
 
-def smooth_face(X, stamps, lips, window=5, threshold=3.0):
-    """head movement and facial expression are smoothed separately
+def follow_motion(raw, calm, runs, threshold=1.3, cap_m=0.008):
+    """(T,N,3): `calm` (smoothed) where `raw` is within its usual noise of it,
+    `raw` where the two differ by clearly more, blended in between. The N points
+    decide together. `cap_m` stops a clip that moves all the time from being
+    mistaken for a noisy one."""
+    if not runs:
+        return calm
+    done = np.concatenate(runs)
+    detail = np.zeros_like(raw)
+    for r in runs:
+        med = median_filter(raw[r], size=(5, 1, 1), mode="nearest")
+        dev = np.linalg.norm(raw[r] - med, axis=2)
+        usual = median_filter(dev, size=(9, 1), mode="nearest")
+        spike = dev > np.maximum(4 * usual, 1.5 * cap_m)          # one frame outliers
+        detail[r] = np.where(spike[..., None], med, raw[r]) - calm[r]
+    level = np.zeros(len(raw))
+    for r in runs:
+        power = np.sum(detail[r] ** 2, axis=2)                    # the liveliest quarter
+        power = np.sort(power, axis=1)[:, -max(1, raw.shape[1] // 4):].mean(1)
+        level[r] = np.sqrt(uniform_filter1d(power, 3, mode="nearest"))
+    noise = max(threshold * min(np.percentile(level[done], 40), cap_m), 1e-9)
+    w = level ** 4 / (level ** 4 + noise ** 4)
+    out = calm.copy()
+    out[done] += (w[:, None, None] * detail)[done]
+    return out
+
+
+def lively_arms(raw, smoothed, stamps):
+    """the pipeline's smoothing removes shakes faster than a few per second from
+    the arms; give elbows, wrists and hand points their motion back"""
+    out = smoothed.copy()
+    for joints in ARMS:
+        ok = np.isfinite(raw[:, joints]).all((1, 2)) & np.isfinite(smoothed[:, joints]).all((1, 2))
+        out[:, joints] = follow_motion(raw[:, joints], smoothed[:, joints], _runs(ok, stamps, 5))
+    return out
+
+
+def smooth_face(X, stamps, groups, window=5, threshold=3.0, quick=()):
+    """head movement and facial expression are handled separately
 
     A face is first split into where the head is and how it is turned, and the
     shape left once that is removed. The head gets the body's smoothing. The
-    outline, nose, brows and eyes cannot really move quickly relative to the
-    head, so their shape is smoothed strongly (about a third of a second).
-    Lips are smoothed less, and left alone only while they move by more than
-    `threshold` times their usual noise.
+    person's own proportions come from that shape as observed. Eyelids and irises
+    (`quick`) move too briefly to tell from noise, so they are only lightly
+    smoothed. Every other part (`groups`: brows, lips, and last the outline with
+    the nose) is smoothed while it is still and follows the observations when it
+    moves by more than `threshold` times its usual noise.
     """
-    have = np.flatnonzero(np.isfinite(X[:, 0, 0]))
+    runs = _runs(np.isfinite(X[:, 0, 0]), stamps, window)
     out = X.copy()
-    if len(have) < window or window < 2:
-        return out
-    dt = float(np.median(np.diff(stamps)))
-    runs = [r for r in np.split(have, np.flatnonzero(np.diff(stamps[have]) > 1.5 * dt) + 1)
-            if len(r) >= window]
-    if not runs:
+    if not runs or window < 2:
         return out
     done = np.concatenate(runs)
     centre = X.mean(axis=1, keepdims=True)
     shape = X - centre
     mean = np.median(shape[done], axis=0)
+    rigid = groups[-1] if groups else list(range(X.shape[1]))
     for _ in range(3):                                   # rotation of the head per frame
         R = np.tile(np.eye(3), (len(X), 1, 1))
-        R[done] = _kabsch(np.broadcast_to(mean, shape[done].shape), shape[done])
+        R[done] = _kabsch(np.broadcast_to(mean[rigid] - mean[rigid].mean(0), shape[done][:, rigid].shape),
+                          shape[done][:, rigid] - shape[done][:, rigid].mean(1, keepdims=True))
         local = shape @ R                                # expression, head turn removed
         mean = np.median(local[done], axis=0)
         mean -= mean.mean(0)
-    per_frame = 1000 / 30 / dt
-    calm = local.copy()
-    for r in runs:
-        calm[r] = _gaussian(local, r, 3.0 * per_frame)
-    calm_lips = tmp.smooth(local[:, lips], runs, window)
-    detail = local[:, lips] - calm_lips
-    level = np.full(len(X), np.nan)
-    for r in runs:
-        power = np.mean(np.sum(detail[r] ** 2, axis=2), axis=1)
-        level[r] = np.sqrt(uniform_filter1d(power, 5, mode="nearest"))
-    noise = threshold * np.nanpercentile(level, 40)
-    w = np.nan_to_num(level ** 4 / (level ** 4 + noise ** 4))
-    calm[:, lips] = calm_lips + np.nan_to_num(w[:, None, None] * detail)
+    calm = tmp.smooth(local, runs, window)
+    result = calm.copy()
+    for g in groups:
+        result[:, g] = follow_motion(local[:, g], calm[:, g], runs, threshold, cap_m=0.0012)
+    quick = list(quick)
+    if quick:
+        for r in runs:
+            result[np.ix_(r, quick)] = uniform_filter1d(
+                uniform_filter1d(local[np.ix_(r, quick)], 2, axis=0, mode="nearest"),
+                2, axis=0, mode="nearest", origin=-1)          # weights 1 2 1
     turn = tmp.smooth(R, runs, window)
     U, _, Vt = np.linalg.svd(np.where(np.isfinite(turn), turn, np.eye(3)))
-    turn = U @ Vt
     place = tmp.smooth(centre, runs, window)
-    out[done] = (place + calm @ np.swapaxes(turn, 1, 2))[done]
+    out[done] = (place + result @ np.swapaxes(U @ Vt, 1, 2))[done]
     return out
 
 
@@ -254,7 +292,7 @@ def camera_meshes(cam):
 
 
 def export_skeleton(path, inputs, records, frames, cams, body, scene, scale, hand_edges, window=5,
-                    log=lambda msg: None, hand_smoothing=1.0, lip_threshold=3.0):
+                    log=lambda msg: None, hand_smoothing=1.0, face_threshold=2.0, raw_body=None):
     """body: (frames,33,3) smoothed joints in final world metres. `records`: raw
     input records per camera. `scale`: factor the pipeline applied to metres."""
     source = json.loads(inputs[0].read_text()).get("metadata", {}) \
@@ -266,6 +304,8 @@ def export_skeleton(path, inputs, records, frames, cams, body, scene, scale, han
 
     stamps = np.array([f.timestamp_ms for f in frames], float)
     F = len(frames)
+    if raw_body is not None:
+        body = lively_arms(raw_body, body, stamps)
     parts, seen_by = {}, {}
     for side, (sl, wrist, _) in HANDS.items():
         # bone lengths of this person's hand, from all detections
@@ -273,20 +313,35 @@ def export_skeleton(path, inputs, records, frames, cams, body, scene, scale, han
                             if f.conf[c, sl].max() > 0] or [np.zeros((0, 21, 3))]) * scale
         bones = [((a, b), float(np.median(np.linalg.norm(W[:, a] - W[:, b], axis=1))))
                  for a, b in hand_edges] if len(W) else []
-        X = np.full((F, 21, 3), np.nan)
-        used = [[] for _ in range(F)]
-        kept = [[] for _ in range(F)]
+        seen = []
         for k, fr in enumerate(frames):
-            if k % 20 == 0:
-                log(f"{side} hand {k}/{F}")
-            views = hand_views(cams, fr, body[k], side, scale)
-            if views:
-                got, used[k] = fit_reliable(cams, views, 14.0, 35.0, anchor_index=0,
+            seen.append(hand_views(cams, fr, body[k], side, scale))
+        # MediaPipe's own hand size is a generic guess. Fit, measure this person's
+        # bones from the result, resize its 3D shapes to match, and fit again.
+        for turn in range(3):
+            log(f"{side} hand: per frame fit, pass {turn + 1} of 3")
+            X = np.full((F, 21, 3), np.nan)
+            used = [[] for _ in range(F)]
+            kept = [[] for _ in range(F)]
+            for k in range(F):
+                if not seen[k]:
+                    continue
+                got, used[k] = fit_reliable(cams, seen[k], 14.0, 35.0, anchor_index=0,
                                             anchor=body[k][wrist], bones=bones,
                                             sigma_shape=0.02, sigma_px=5.0)
                 if got is not None:
                     X[k] = got
-                    kept[k] = [v for v in views if v[0] in used[k]]
+                    kept[k] = [v for v in seen[k] if v[0] in used[k]]
+            have = np.flatnonzero(np.isfinite(X[:, 0, 0]))
+            if turn == 2 or not len(have) or not bones:
+                break
+            measured = [((a, b), float(np.median(np.linalg.norm(X[have, a] - X[have, b], axis=1))))
+                        for (a, b), _ in bones]
+            ratio = float(np.median([new / max(old, 1e-6)
+                                     for (_, new), (_, old) in zip(measured, bones)]))
+            bones = measured
+            seen = [[(c, uv, shape * ratio, extra, w) for c, uv, shape, extra, w in views]
+                    for views in seen]
         have = np.flatnonzero(np.isfinite(X[:, 0, 0]))
         if len(have) and bones:
             log(f"{side} hand: anatomical fit over time")
@@ -310,9 +365,17 @@ def export_skeleton(path, inputs, records, frames, cams, body, scene, scale, han
                                         sigma_offset=4.0)
             if got is not None:
                 X[k] = got
-    lips = [j for j, i in enumerate(ids)
-            if any("lip" in name.lower() and i in loop for name, loop in face_contours.items())]
-    parts["face"], seen_by["face"] = smooth_face(X, stamps, lips, window, lip_threshold), used
+    groups, taken = [], set()
+    for keys in (("eyelid", "iris"), ("left_eyebrow",), ("right_eyebrow",), ("lip",)):
+        g = sorted({new_id for new_id, i in enumerate(ids) for name, loop in face_contours.items()
+                    if i in loop and any(k in name.lower() for k in keys)} - taken)
+        taken |= set(g)
+        if g:
+            groups.append(g)
+    quick = groups.pop(0) if groups else []
+    groups.append([j for j in range(len(ids)) if j not in taken])          # outline and nose: last
+    parts["face"] = smooth_face(X, stamps, groups, window, face_threshold, quick)
+    seen_by["face"] = used
 
     def point(p, extra=None):
         out = {k: round(float(v), 5) for k, v in zip("xyz", p)}
