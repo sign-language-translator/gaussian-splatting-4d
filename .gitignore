@@ -226,4 +226,4 @@ __marimo__/
 data/**/*
 !data/**/*.md
 out/
-infer_mediapipe/stats/
+py4dgs/infer_mediapipe/stats/

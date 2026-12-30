@@ -10,6 +10,39 @@ EDGES = [(11, 12), (23, 24), (11, 23), (12, 24), (11, 13), (13, 15), (12, 14), (
          (0, 7), (0, 8)]
 
 
+HAND_EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9),
+              (9, 10), (10, 11), (11, 12), (9, 13), (13, 14), (14, 15), (15, 16),
+              (13, 17), (17, 18), (18, 19), (19, 20), (0, 17)]
+PARTS = ("pose", "left_hand", "right_hand", "face")
+
+
+def load_skeleton(path):
+    """the exported landmarks JSON -> (metadata, one (N,3) array per frame with NaN
+    for missing parts, edge list, per frame names of the missing parts)"""
+    data = json.loads(path.read_text())
+    meta = data["metadata"]
+    sizes = [33, 21, 21, len(meta["vertices"]["face"])]
+    start = np.cumsum([0] + sizes)
+    edges = [list(e) for e in EDGES]
+    for k in (1, 2):
+        edges += [[int(start[k]) + a, int(start[k]) + b] for a, b in HAND_EDGES]
+    for loop in meta["contours"].get("face", {}).values():
+        edges += [[int(start[3]) + a, int(start[3]) + b] for a, b in zip(loop, loop[1:])]
+    points, missing = [], []
+    for f in data["frames"]:
+        P = np.full((int(start[-1]), 3), np.nan)
+        gone = []
+        for k, part in enumerate(PARTS):
+            lm = f[f"{part}_world_landmarks"]
+            if lm:
+                P[start[k]:start[k + 1]] = [[p["x"], p["y"], p["z"]] for p in lm]
+            else:
+                gone.append(part.replace("_", " "))
+        points.append(P)
+        missing.append(gone)
+    return meta, points, edges, missing
+
+
 def b64(a):
     return base64.b64encode(np.ascontiguousarray(a).tobytes()).decode()
 
@@ -23,11 +56,11 @@ def mm(a):
 def build(out, scene, max_points=100_000, budget=2_400_000):
     n = len(scene["frames"])
     per = int(min(max_points, budget // max(n, 1)))
+    meta, points, edges, missing = load_skeleton(out / scene["skeleton_file"])
     frames, last = [], None
-    for f in scene["frames"]:
+    for f, J, gone in zip(scene["frames"], points, missing):
         rec = json.loads((out / f).read_text())
         est = rec["estimates"]
-        J = np.array(est.get("joints_smoothed_m", est["joints_world_m"]), float)
         if "hull" in est:
             z = np.load((out / f).with_suffix(".npz"))
             sel = np.random.default_rng(0).permutation(len(z["points"]))[:per]
@@ -35,12 +68,14 @@ def build(out, scene, max_points=100_000, budget=2_400_000):
                     "l": b64(z["part"][sel].astype(np.uint8)) if "part" in z.files else "",
                     "hullT": rec["timestamp_ms"]}
         frames.append({"t": rec["timestamp_ms"], "j": mm(J), "flags": list(est["flags"].keys()),
+                       "missing": gone,
                        **(last or {"p": "", "c": "", "l": "", "hullT": None})})
     has_parts = any(f.get("l") for f in frames)
-    data = {"hasParts": has_parts, "frames": frames, "edges": EDGES, "parts": scene["part_names"],
+    data = {"hasParts": has_parts, "frames": frames, "edges": edges, "parts": scene["part_names"],
             "floor": scene["floor_y_m"],
+            "height": meta["person_height_m"],
             "cameras": [{k: c[k] for k in ("name", "position_m", "R_world_to_cam", "fov_y_deg",
-                                           "width", "height")} for c in scene["cameras"]]}
+                                           "mesh")} for c in meta["cameras"]]}
     html = TEMPLATE.replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
     (out / "viz" / "viewer.html").write_text(html)
 
@@ -60,7 +95,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#15171a;color:#eee;fon
 <select id="view"><option value="">free view</option></select>
 <label>size <input id="size" type="range" min="2" max="30" value="9"></label>
 <label><input id="hull" type="checkbox" checked> hull</label>
-<label><input id="skel" type="checkbox"> skeleton</label>
+<label><input id="skel" type="checkbox" checked> skeleton</label>
 <label><input id="cams" type="checkbox" checked> cameras</label>
 </div>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -102,19 +137,15 @@ const hull = cloud(0.008); scene.add(hull);
 if (!D.hasParts) $("color").style.display = "none";
 const skel = new THREE.LineSegments(new THREE.BufferGeometry(),
   new THREE.LineBasicMaterial({color:0xffffff, depthTest:false}));
-skel.visible = false; scene.add(skel);
+scene.add(skel);
 const grid = new THREE.GridHelper(4, 16, 0x555555, 0x333333); grid.position.y = D.floor; scene.add(grid);
 const rig = new THREE.Group(); scene.add(rig);
 const palette = D.parts.map((_, i) => new THREE.Color().setHSL((i*0.381)%1, 0.7, 0.55).getHex());
 
 for (const [k, c] of D.cameras.entries()) {
-  const R = c.R_world_to_cam, P = new THREE.Vector3(...c.position_m);
-  const d = 0.18, h = d*Math.tan(c.fov_y_deg*Math.PI/360), w = h*c.width/c.height;
-  const world = (x,y,z) => new THREE.Vector3(                     // R^T p + centre
-    R[0][0]*x + R[1][0]*y + R[2][0]*z, R[0][1]*x + R[1][1]*y + R[2][1]*z,
-    R[0][2]*x + R[1][2]*y + R[2][2]*z).add(P);
-  const q = [[-w,-h],[w,-h],[w,h],[-w,h]].map(([x,y]) => world(x,y,d)), pts = [];
-  q.forEach((a,i) => pts.push(P, a, a, q[(i+1)%4]));
+  const P = new THREE.Vector3(...c.position_m);
+  const V = c.mesh.vertices.map(v => new THREE.Vector3(...v));
+  const pts = c.mesh.edges.flatMap(([a,b]) => [V[a], V[b]]);
   rig.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
     new THREE.LineBasicMaterial({color:0x66ccff})));
   const cv = document.createElement("canvas"); cv.width = 256; cv.height = 64;
@@ -146,7 +177,9 @@ function show(i){
   skel.geometry.setAttribute("position", new THREE.Float32BufferAttribute(L, 3));
   $("time").value = cur;
   $("info").textContent = `frame ${cur+1}/${D.frames.length}   t = ${Math.round(f.t)} ms` +
-    (f.hullT !== null && f.hullT !== f.t ? `\nhull from t = ${Math.round(f.hullT)} ms` : "") +
+    `\nperson height ${D.height.toFixed(3)} m` +
+    "\nnot available: " + (f.missing.length ? f.missing.join(", ") : "") +
+    "\n" + (f.hullT !== null && f.hullT !== f.t ? `hull from t = ${Math.round(f.hullT)} ms` : "") +
     (f.flags.length ? "\n" + f.flags.join("\n") : "");
 }
 $("time").max = D.frames.length - 1;

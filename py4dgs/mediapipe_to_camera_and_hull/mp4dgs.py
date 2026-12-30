@@ -41,6 +41,8 @@ from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 import mp4dgs_temporal as tmp
+from mp4dgs_height import scene_name
+from mp4dgs_skeleton import export_skeleton
 
 N_POSE, N_HAND = 33, 21
 LH, RH = slice(33, 54), slice(54, 75)     # hands appended after the pose joints
@@ -1722,7 +1724,15 @@ def run(inputs, out_dir, metadata=None, videos=None, cfg=None, scale=("none", No
         "part_names": [b[0] for b in BONES], "joint_names_pose": POSE_NAMES,
         "statistics": stats, "frames": index,
     }
+    # extra output only: body, hands and face contours as landmarks JSON
+    log("fitting 3D hands and face")
+    name = scene_name(Path(inputs[0]).absolute()).replace("\\", "/").split("/")[-1] or "scene"
+    scene["skeleton_file"] = f"{name}.skeleton3d.json"
+    scene["skeleton_frames"] = export_skeleton(
+        out / scene["skeleton_file"], [Path(p) for p in inputs], seqs, frames, cams,
+        smoothed[:, :N_POSE], clean(scene), s, HAND_EDGES, cfg.smooth_window, log=log)
     (out / "scene.json").write_text(json.dumps(clean(scene), indent=1))
+    log("done")
     return scene
 
 
@@ -1813,6 +1823,10 @@ def main(argv=None):
     if wn:
         for n, v in wn["cameras"].items():
             print(f"window-to-window noise {n}: {v['rotation_std_deg']:.1f} deg, {v['position_std_m']:.3f} m")
+    k = scene["skeleton_frames"]
+    print(f"3D landmarks: {Path(a.out) / scene['skeleton_file']}\n  frames with "
+          f"body {k['pose']}, left hand {k['left_hand']}, right hand {k['right_hand']}, "
+          f"face {k['face']} (of {len(scene['frames'])})")
     print("outputs in", a.out)
 
 
