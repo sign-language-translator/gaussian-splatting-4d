@@ -133,6 +133,9 @@ class Config:
     joint_weights: dict | None = None
     hint_sigma_deg: float = 45.0      # azimuth prior from camera names, 0 disables
     smooth_window: int = 5
+    hand_smoothing: float = 1.0       # skeleton export: higher = steadier hands, less detail
+    lip_threshold: float = 3.0        # skeleton export: lip motion above this many noise
+                                      # levels is left unsmoothed (large = always smooth)
     envelope: float = 1.6             # capsule radius factor bounding the hull
     windows: int = 6                  # for the camera noise analysis
 
@@ -1730,7 +1733,9 @@ def run(inputs, out_dir, metadata=None, videos=None, cfg=None, scale=("none", No
     scene["skeleton_file"] = f"{name}.skeleton3d.json"
     scene["skeleton_frames"] = export_skeleton(
         out / scene["skeleton_file"], [Path(p) for p in inputs], seqs, frames, cams,
-        smoothed[:, :N_POSE], clean(scene), s, HAND_EDGES, cfg.smooth_window, log=log)
+        smoothed[:, :N_POSE], clean(scene), s, HAND_EDGES, cfg.smooth_window, log=log,
+        hand_smoothing=cfg.hand_smoothing,
+        lip_threshold=cfg.lip_threshold)
     (out / "scene.json").write_text(json.dumps(clean(scene), indent=1))
     log("done")
     return scene
@@ -1778,6 +1783,11 @@ def main(argv=None):
     ap.add_argument("--mask-dilate-px", type=int, default=Config.mask_dilate_px)
     ap.add_argument("--min-view-frac", type=float, default=Config.min_view_frac)
     ap.add_argument("--calib-frames", type=int, default=Config.calib_frames)
+    ap.add_argument("--hand-smoothing", type=float, default=Config.hand_smoothing,
+                    help="skeleton JSON: above 1 gives steadier hands, below 1 keeps more "
+                         "quick finger motion (default 1)")
+    ap.add_argument("--lip-threshold", type=float, default=Config.lip_threshold,
+                    help="skeleton JSON: lower keeps more lip motion and jitter (default 3)")
     ap.add_argument("--max-frames", type=int)
     ap.add_argument("--hull-every", type=int, default=1)
     a = ap.parse_args(argv)
@@ -1797,7 +1807,7 @@ def main(argv=None):
                  per_camera_focal=a.per_camera_focal, voxel=a.voxel,
                  mask_dilate_px=a.mask_dilate_px, min_view_frac=a.min_view_frac,
                  calib_frames=a.calib_frames, silhouette_sigma=a.silhouette_sigma,
-                 starts=a.starts, diagnostics=a.diagnostics,
+                 starts=a.starts, diagnostics=a.diagnostics, hand_smoothing=a.hand_smoothing, lip_threshold=a.lip_threshold,
                  joint_weights=json.loads(Path(a.weights).read_text()) if a.weights else None)
     scene = run(a.inputs, a.out, a.metadata, a.videos, cfg, scale, a.up, a.max_frames, a.hull_every,
                 a.reference, a.sync, a.camera_estimate, bool(a.videos) and not a.no_dataset)

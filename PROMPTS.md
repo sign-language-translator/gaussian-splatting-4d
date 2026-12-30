@@ -1,8 +1,38 @@
 # Task: 4D Gaussian Splatting from uncalibrated, roughly synchronized few-camera videos
 
-## Chat history with coding agent
+1. [Task: 4D Gaussian Splatting from uncalibrated, roughly synchronized few-camera videos](#task-4d-gaussian-splatting-from-uncalibrated-roughly-synchronized-few-camera-videos)
+   1. [Conversation history: messages sent to the Coding Agent](#conversation-history-messages-sent-to-the-coding-agent)
+      1. [Chat 1: Premise](#chat-1-premise)
+         1. [Message 1.1: Find a 4DGS pipeline](#message-11-find-a-4dgs-pipeline)
+         2. [Message 1.2: Sync, masks, and quality expectations](#message-12-sync-masks-and-quality-expectations)
+         3. [Message 1.3: One-command pipeline and viewers](#message-13-one-command-pipeline-and-viewers)
+      2. [Chat 2a: MediaPipe - Camera estimation and person hull](#chat-2a-mediapipe---camera-estimation-and-person-hull)
+         1. [Message 2a.1: Cameras and hulls from MediaPipe](#message-2a1-cameras-and-hulls-from-mediapipe)
+         2. [Message 2a.2: Generalize with weights and time](#message-2a2-generalize-with-weights-and-time)
+         3. [Message 2a.3: Fix slow calibration, add height](#message-2a3-fix-slow-calibration-add-height)
+         4. [Message 2a.4: Stop saving redundant images](#message-2a4-stop-saving-redundant-images)
+      3. [Chat 2b: MediaPipe - 3D skeleton export](#chat-2b-mediapipe---3d-skeleton-export)
+         1. [Message 2b.1: Export smoothed 3D skeleton](#message-2b1-export-smoothed-3d-skeleton)
+         2. [Message 2b.2: Recover lost fine hand motion](#message-2b2-recover-lost-fine-hand-motion)
+         3. [Message 2b.3: Anatomy-aware finger denoising](#message-2b3-anatomy-aware-finger-denoising)
+         4. [Message 2b.4: Verify natural motion is preserved](#message-2b4-verify-natural-motion-is-preserved)
+      4. [Chat 3: VGGT-Omega - Camera params and DepthMaps](#chat-3-vggt-omega---camera-params-and-depthmaps)
+         1. [Message 3.1: VGGT-Omega experiment results](#message-31-vggt-omega-experiment-results)
+         2. [Message 3.2: Inference notebook to script/module VGGT-Omega](#message-32-inference-notebook-to-scriptmodule-vggt-omega)
+      5. [Chat 4: Video Based Parameter Estimation](#chat-4-video-based-parameter-estimation)
+      6. [Chat 5: SAM 3 for better segmentation](#chat-5-sam-3-for-better-segmentation)
+      7. [Chat 6: Combining params from different approaches](#chat-6-combining-params-from-different-approaches)
+         1. [Message 8: Metric scale from room height](#message-8-metric-scale-from-room-height)
+      8. [Chat 7: 4DGS Optimization](#chat-7-4dgs-optimization)
+      9. [Chat N-1: `viewer.html` - select and view 4dgs and any intermediate files](#chat-n-1-viewerhtml---select-and-view-4dgs-and-any-intermediate-files)
+      10. [Chat N: Package and Module Integration](#chat-n-package-and-module-integration)
+          1. [Message: Plan tasks and complete one](#message-plan-tasks-and-complete-one)
 
-### Message 1
+## Conversation history: messages sent to the Coding Agent
+
+### Chat 1: Premise
+
+#### Message 1.1: Find a 4DGS pipeline
 
 i have 2-6 second videos
 each scene captured with 4 cameras which are held fixed in tripods
@@ -21,7 +51,7 @@ i want to turn each scene into a 4d gaussian splat. the alignment of the frames 
 the goal for you right now is to find me the latest and best implementation of 4dgs that can work with my videos. i dont want a commerial software, instead some program or code or something that i can technically also play around with or tune. i want a script or something that should take the roughly syncronized videos and produce the 4d splat. the output format should be standard and widely supported. measures should be taken so that the output contains no or minimal unwanted artifacts.
 if there are more constraints that i should specify for this task, ask me first.
 
-#### questions from coding agent and my answers
+**Questions from coding agent and my answers**
 
 **Q: How are the cameras' positions and intrinsics known across scenes in a recording session?**
 **A:** by a scene, i mean one specific performance spanning a few seconds recorded by 4 cameras. The cameras are always static throughout all videos. The cameras do not move during the scene/recording session. one recording session was about 15-30 minutes long and many scenes were cut out of those long videos into short few second clips. the intrinsics and positions were never known. for the next recording session, the cameras were moved to copy the video to a PC. the next setup was similar for the same person but the camera positions and angles were not exactly the same. which clips were recorded in the same session is also lost but which clips involve the same person is known.
@@ -35,7 +65,7 @@ if there are more constraints that i should specify for this task, ask me first.
 **Q: What's your compute environment and per-scene time budget?**
 **A:** windows11/WSL2 laptop + Colab + github_codespaces
 
-### Message 2
+#### Message 1.2: Sync, masks, and quality expectations
 
 the offsets no longer exists. all clips start from t=0 and contain one specific performance lasting 3 seconds on average. the time syncronization between different cameras should be under 2 or 3 frames. the 3d human pose extraction (mediapipe) that i ran previously also gave a segmentation output for each frame that has foreground for human but the quality is not amazing especially for non-front cameras but i guess it can be used with some mask dialation etc but it doen't mean that it must be used and replace a better method from the pipeline now. what matters with masking is that all parts of the human must be preserved (no chopped fingers etc) and some noise from the backgound is tolerable. also i intend to make the code for converting these clips to 4dgs public so this information from mediapipe should be optional and only used as a initializer if available. the videos are mostly 1080p but some cameras might be 480p.
 we can try the leave one camera out for tuning our pipeline but eventually i'd obviously want all cameras to be used. for testing, we can also use time-holdout: hold out some frames, train without them, render at those times, and compare to the real frames. i have attached a sample scene with 4 videos, each about 2 seconds so that you can test stuff.
@@ -43,7 +73,7 @@ also it would be nice if the information about the cameras is also exported so t
 just know that i dont want a lazy implementation. we can iterate but the final pipeline must be super high quality opensource code/repo/software  that produces super high quality 4d gaussian splats that anyone can use by simply calling a script on any number of uncalibrated videos that are almost syncronized. or more experienced programmers can customize and tune.
 start working and keep me in the loop with the test results
 
-### Message 3
+#### Message 1.3: One-command pipeline and viewers
 
 each person is in like 800 scenes but it was recorded in different sessions. each session has the same clothes and camera angles but i dont have the session id for each video. but for the person the parameters are somewhat similar ig if that can help with initialization and speed up. should be optional for final pipeline that id publish.
 
@@ -65,7 +95,9 @@ i am willing to pour in compute and time to convert the video dataset to 4dgs bu
 
 readme should describe how to run the pipeline locally or on colab and include a section on how to visualize and the file structure and a screeshot/recording of the viewer in action and the input videos.
 
-### Message 4
+### Chat 2a: MediaPipe - Camera estimation and person hull
+
+#### Message 2a.1: Cameras and hulls from MediaPipe
 
 final pipeline should have multiple options for a step. e.g. estimate camera angles and positions using mediapipe outputs, SIFT, VGGT and other approaches. use depth maps or other outputs from different options to initialize the gaussians.
 e.g. an option to:
@@ -81,6 +113,8 @@ the outputs have been stored in a json file per camera per scene for every times
 the output can be like {"timestamp_ms": 1500, "estimates_or_whatever": {...}}. idk what is the best way to store the hull or depth map for the pixels or whatever or whether it would be better to just create it at runtime. if the raw video is not attached, for testing the color/pixel mapping, just make up a frame with different colors for the foreground and background for each camera based on the seg_masks.
 i need to be able to visualize all of these too but in a separate module, reading directly from the serialized outputs.
 
+#### Message 2a.2: Generalize with weights and time
+
 in my dataset, legs/knees are not that important. however generalization is better. so maybe use a weightage for each landmark.
 take good care of left and right as it is hard to determine just from the coordinates. the filenames have a text label that specifies rough position of the camera like right-high or front-low etc.
 i am attaching another scene that you can analyze and test to make these modules generalize better.
@@ -92,6 +126,8 @@ also, for this step, do not use the video frames for any optimization, SIFT etc,
 if your time alignment tests take too much time, you can just add a configurable parameter for max limit on how far along the time sync should be tested (the dataset can be expected to be roughly syncronized already).
 also if a lot of consecutive frames are missing then don't interpolate the pose vectors/landmarks for those timestamps and just skip. the cameras will be averaged across all timestamps of the clip anyway. also i guess all hulls and clouds should use those final stable cameras (only, instead of per timestamp), right? for my dataset the cameras are static but idk if that is good for generalization.. maybe a flag for moving cameras? (which we will ignore for now).
 
+#### Message 2a.3: Fix slow calibration, add height
+
 why is calibration taking forever to execute just for one scene???? it seems stuck at "calibrating from {len(frames)} synchronised frame(s)". 
 is estimating for different timestamps seperately and then averaging better or is jointly optimizing across all timestamps and directly figuring out one best cam for the whole clip (that assumes static cam) better??? figure out what is better and do that.
 the filenames can contain other stuff but there is underscore separated part that can specify the camera like blah_blah-blah_front-low
@@ -100,41 +136,66 @@ which parts are useless for 4dgs? shouldn't run by default
 also print the standing height of the person
 (is it possible to isolate the standing height estimation just from the original mediapipe json outputs so that i can quickly run it for 1000s of scenes. later i will average it for all scenes involving the same person and pass the same value when running the pipeline for any of that person's scenes)
 
+#### Message 2a.4: Stop saving redundant images
+
+also why are you saving the video frames and RLE masks as jpg/png? they are taking 100s of MBs and can easily be extracted from source files whenever needed...
+
+### Chat 2b: MediaPipe - 3D skeleton export
+
+#### Message 2b.1: Export smoothed 3D skeleton
+
 The 3D skeleton in the visualization seems incredibly smooth, stable and nice (better than most input world landmarks). so Also export it as a JSON in the same template as the input JSONs. i'll use it in another project. i want only these nice 3D world coordinates in that file, not the image landmarks or seg_masks or face blend shapes or whatever. Body pose is available for most frames, however, i want the hands and face landmarks too, applied the same process and in the same quality. but processing them shouldn't change any other expected outcome of the pipeline, just the new JSON output. it is okay if some frames don't have hands or face or whatever if info in the input JSONs isn't reliable enough. for face, i only care about the landmarks mentioned in the contours in the metadata but if you filter the face landmarks in the frames key, update the indexes in the metadata contours accordingly.
 in the metadata of that JSON file export, include the camera names, 3D positions, unit direction vectors, those little camera meshes too (rectangular base pyramids), and intrinsics/extrinsics or whatever params you have estimated for each camera. also include the estimated standing height of the person in meters.
 now that you have this extended skeleton now, use this in the viewer instead. in the viewer, handle the frames with missing hands/face too without fabricating them.
 
-### Message 5
+#### Message 2b.2: Recover lost fine hand motion
+
+small problem.. i have a scene (101) where the person twists their open palm clockwise and anticlockwise around the forearm (2.033 - 2.380 sec) but (ig due to smoothing) in the export the hand just looks held still 
+or a scene (255) where small waves made over the fingers (1.634 - 2.2 sec) also disappear and hand just slides smoothly like a flat plate atached to the arm
+(maybe the smoothing scale should be in proportion to bone length or something... idea being hands are on cm scale and finger, eye, lip movements on mm scale whereas arms legs torso are at meter scale)
+idk which part of the code is doing this.. i'm just guessing the cause... maybe mediapipe just didn't capture this to begin with
+investigate and do what should be done
+
+#### Message 2b.3: Anatomy-aware finger denoising
+
+maybe the model's estimation noise can be distinguished from fine motion using the fact that all 4 landmarks of a finger are connected in physical world and have constraints (PIP and DIP are hinge joints, also finger hyper extension doesn't bend too far even for very flexible individuals and flexion has also limits near 90-115 degrees). between frames, if one joint is moving one way and the other is in another direction then that could be just noise. and those frame ranges could be smoothed stronger and other frames lighter?  or since each of the 8 fingers have only hinge joints inside 4 landmarks, they should fit a plane and the normal of those 8 planes would be roughly along the direction of the line through the 4 knuckles of the corresponding hand so now the finger can be projected onto its best fit plane and the noise perpendicular to that plane would be eliminated and temporal smoothing can be applied on the planes this idea is inspired from another feature engineering project i did that quantified finger curvatures so i have attached the code for context (not mandatory to adapt code from there). 
+for the face, i am seeing noise now.. my dataset has <1% scenes with noticable/intended face gestures so i dont see any point of bringing out there micro-motions. also the face boundary, nose, eyebrows these cant have any sudden micro-movements anyway. i dont care about blinking either. only lips when talking seem like they would have mirco motions but my dataset has no speech although it is nice to be general. so for face, maybe the old pipeline is okay or maybe a separate higher detail-threshold for face?
+hands and fingers are more important in my dataset, so increasing the signal to noise ratio there is worth the effort (without overfitting to given examples obviously).
+i have attached 3 more scenes in a zip with small scale movements: bribery205 (0.666 - 1.23 sec, right-hand) , greenchili151 (1.6 - 2.0 sec, right-hand) , spring251 (1.37 - 1.87 sec, left-hand)
+
+### Chat 3: VGGT-Omega - Camera params and DepthMaps
+
+#### Message 3.1: VGGT-Omega experiment results
 
 I experimented with VGGT-omega (1B) which returns the depth map and camera intrinsics/extrinsics from any number of images. in the experiments, i selected 4 timestamps from the total duration and gathered one frame from each of the 4 cameras. on local machine, it took 12 minutes to process 16 frames (4 timestamps x 4 cameras) and 10-40 seconds for 4 frames (1 timestamp x 4 cameras). the model outputs depthmap and camera params for each frame and all were saved in safetensors with the frame name (timestamp, camera, scene etc) in metadata as a list of strings. the model also resizes the frames and the depth map is the same dimension. the resized inputs are also saved in the safetensor and the original input resolution as well. the depthmaps and the images can be used to initialize the 4dgs pointclouds maybe for each timestamp or maybe all combined. the cameras params are slightly different for each frame from the same camera and need to be averaged or something across time per camera. the depthmaps come with a confidence score which were min-max normalized to 0-255 and converted to uint8 but each frame's min and max depth_conf was saved as flaot32 (original model output dtype). upon visualization, it seems the conf is lowest near the edges of the person and when projected to 3d, those pixels float in between the person and the background. conf is also low on the arm in frames it has motion blur.
 
-haven't tested on colab or other scenes yet.
-
 the output scale is not metric, MapAnything model produces a prediction for the scale in meters (alongside other camera parameters and other outputs) that can be applied but the model was too heavy to run on my laptop.
 
-### Message 6
+### Chat 4: Video Based Parameter Estimation
+
+SIFT, SfM/COLMAP etc
+
+### Chat 5: SAM 3 for better segmentation
+
+mediapipe segmentation masks and camera angles and depth maps from vggt-omega were used to create a convex hull just to see the if person will be easily segmented in the 4dgs output from the room. mediapipe segmentation masks can be very noisy for some cases (camera angles, motion blur etc) and when they were saved, a threshold of 0.5 was applied. should try out other segementation models (must preserve hands and fingers). even dialation on masks is okay. the end goal of segmentation is to move the person to a different background but the actual performance must be preserved.
+
+default prompt: human in the foreground, subject of the image, complete body with hands, fingers, fingernails, face, hair, ears, toes, clothes, shoes, and any wearables.
+
+### Chat 6: Combining params from different approaches
 
 - use mediapipe and vggt in tandem to estimate the metric scale of the scene in meters.
 - maybe combine the height estimate (avg standing height across all scenes of same person) from mediapipe and its camera estimates to set the scale for vggt or SIFT or whatever other approaches
 
-### Message 7
+#### Message 8: Metric scale from room height
 
-mediapipe segmentation masks and camera angles and depth maps from vggt-omega were used to create a convex hull just to see the if person will be easily segmented in the 4dgs output from the room. mediapipe segmentation masks can be very noisy for some cases (camera angles, motion blur etc) and when they were saved, a threshold of 0.5 was applied. should try out other segementation models (must preserve hands and fingers). even dialation on masks is okay. the end goal of segmentation is to move the person to a different background but the actual performance must be preserved.
-
-### Message 8
-
-upon visualization of point clouds from vggt-omega depthmaps, the roof and floor are visible in the renders and can be used to convert the scale to meters. maybe slide, ransac, and fit horizontal planes to top and bottom of the scene to find the roof and floor, cross check with measurements from other scenes of the same room, set a room height.
+upon visualization of point clouds from vggt-omega depthmaps, the roof and floor are visible in the renders of only one of the rooms and can be used to convert the scale to meters. maybe slide, ransac, and fit horizontal planes to top and bottom of the scene to find the roof and floor, cross check with measurements from other scenes of the same room, set a room height.
 mediapipe world landmarks are also in meters so in tandem with the image landmarks they can be used to find a scale. although the world landmarks are noisy.
 
-### Message 9
-
-since all 4 cameras have different FPS, i used a GCD and a related method to find timestamps that are common to all cameras. mediapipe pose landmarks can further be used to find frames where there isn't motion blur (wrist distance traveled over time has near 0 gradient)
-
-### Message 10
+### Chat 7: 4DGS Optimization
 
 another option to use mediapipe image landmarks and a given radius per landmark to specify high priority regions for the 4dgs optimization. (hands are important, face should have an option to be blurred, maybe preserve lips or eyes or nose upon specification. see vertex and contour names inside the metadata key of a mediapipe output file).
 
-### Message N-1
+### Chat N-1: `viewer.html` - select and view 4dgs and any intermediate files
 
 the visualizer: just a single html/js file that has a file(s) selector, a side bar with different sections, each section has a control panel for the visualization parameters and a gallery of all the files that have been selected so far. select a specific file from the gallery list, and it will show up on the main viusalzer in the page body. a section for each kind of data type. so far i have videos, frames, mediapipe, vggt-omega. eventually i need the visualizer for 4D gaussian splats and that should be the eventual default. but i also want to be able to visualize intermediate data. video and frames are straight forward.
 
@@ -188,7 +249,7 @@ also, when mediapipe derived camera angles/hulls can be produced, they should al
 
 the webpage should look modern and cool too.
 
-### Message N
+### Chat N: Package and Module Integration
 
 When running the pipelines, i want to be able to specify the all the videos to be processed and which videos belong together i.e. specify hundreds of scenes and all videos/params belonging to a scene.
 I dont want any part of my pipeline to be hardcoded around the specific conventions of my data like camera names or durations or whatever, keep it generic but still easy to specify my conventions.
@@ -196,7 +257,7 @@ I dont want any part of my pipeline to be hardcoded around the specific conventi
 all of the existing code was developed by an old weaker AI model and a mid human so try to come up with improvements instead of becoming restricted by current implementations.
 Although, i have small token budgets and daily limits so divide everything that needs to be done according to all these requirements and create a tasks checklist file. each task should atmost require half of standard daily token limit. do one task at a time and that would correspond to a commit after i review it. feel free to update the tasks checklist in anyway along the way.
 
-### Message N+1
+#### Message: Plan tasks and complete one
 
 clone this repo:
 https://github.com/sign-language-translator/gaussian-splatting-4d.git

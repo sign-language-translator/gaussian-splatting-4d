@@ -63,6 +63,16 @@ frame (Y up). An empty list means the part could not be supported in that frame.
 Face holds only the contour points; `metadata.vertices.face` gives their
 original MediaPipe ids and the contour indices are renumbered to match.
 
+Hands (`mp4dgs_hand.py`) are a model of a real hand fitted over the whole run
+of frames: rigid palm, fixed bone lengths, fingers bending in one plane within
+human joint limits. Noise that would break these rules cannot appear.
+`--hand-smoothing` (default 1): higher is steadier, lower keeps more quick
+motion.
+
+Face: head movement is smoothed like the body; outline, nose, brows and eyes are
+smoothed strongly relative to the head (blinks are lost); lips less.
+`--lip-threshold` (default 3): lower keeps more lip motion.
+
 ## Limits
 - Camera angles are good to a few degrees, not to calibration accuracy.
 - Focal length is weakly determined by landmarks. By default all cameras are
@@ -74,3 +84,4 @@ original MediaPipe ids and the contour indices are renumbered to match.
 ## Tests (synthetic body with known cameras)
     python tests/test_synthetic.py 30          # identical cameras
     python tests/test_synthetic.py 45 0 mixed  # mixed resolution, fps, offsets, dropouts
+    python tests/test_hand.py                  # hand fit against a known moving hand
