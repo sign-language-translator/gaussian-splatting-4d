@@ -14,7 +14,7 @@ A part that cannot be supported by the observations is left as an empty list.
 import json
 
 import numpy as np
-from scipy.ndimage import median_filter, uniform_filter1d
+from scipy.ndimage import gaussian_filter1d, median_filter, uniform_filter1d
 
 import mp4dgs_temporal as tmp
 from mp4dgs_hand import Hand, _kabsch, fit_sequence
@@ -196,7 +196,7 @@ def _runs(present, stamps, shortest):
             if len(r) >= shortest]
 
 
-def follow_motion(raw, calm, runs, threshold=1.3, cap_m=0.008):
+def follow_motion(raw, calm, runs, threshold=2.0, cap_m=0.008, floor_m=0.0):
     """(T,N,3): `calm` (smoothed) where `raw` is within its usual noise of it,
     `raw` where the two differ by clearly more, blended in between. The N points
     decide together. `cap_m` stops a clip that moves all the time from being
@@ -216,63 +216,81 @@ def follow_motion(raw, calm, runs, threshold=1.3, cap_m=0.008):
         power = np.sum(detail[r] ** 2, axis=2)                    # the liveliest quarter
         power = np.sort(power, axis=1)[:, -max(1, raw.shape[1] // 4):].mean(1)
         level[r] = np.sqrt(uniform_filter1d(power, 3, mode="nearest"))
-    noise = max(threshold * min(np.percentile(level[done], 40), cap_m), 1e-9)
+    noise = max(threshold * min(np.percentile(level[done], 40), cap_m), floor_m, 1e-9)
     w = level ** 4 / (level ** 4 + noise ** 4)
     out = calm.copy()
     out[done] += (w[:, None, None] * detail)[done]
     return out
 
 
-def lively_arms(raw, smoothed, stamps):
+def lively_arms(raw, smoothed, stamps, floor_m=0.015):
     """the pipeline's smoothing removes shakes faster than a few per second from
-    the arms; give elbows, wrists and hand points their motion back"""
+    the arms; give elbows, wrists and hand points their motion back where it is
+    more than `floor_m` off the smoothed path (and above the usual jitter)"""
     out = smoothed.copy()
     for joints in ARMS:
         ok = np.isfinite(raw[:, joints]).all((1, 2)) & np.isfinite(smoothed[:, joints]).all((1, 2))
-        out[:, joints] = follow_motion(raw[:, joints], smoothed[:, joints], _runs(ok, stamps, 5))
+        out[:, joints] = follow_motion(raw[:, joints], smoothed[:, joints], _runs(ok, stamps, 5),
+                                       floor_m=floor_m)
     return out
 
 
-def smooth_face(X, stamps, groups, window=5, threshold=3.0, quick=()):
+def smooth_face(X, stamps, parts, window=5, threshold=3.0):
     """head movement and facial expression are handled separately
 
     A face is first split into where the head is and how it is turned, and the
     shape left once that is removed. The head gets the body's smoothing. The
-    person's own proportions come from that shape as observed. Eyelids and irises
-    (`quick`) move too briefly to tell from noise, so they are only lightly
-    smoothed. Every other part (`groups`: brows, lips, and last the outline with
-    the nose) is smoothed while it is still and follows the observations when it
-    moves by more than `threshold` times its usual noise.
+    person's own proportions come from that shape as observed. Its changes over
+    time are filtered according to how each part can move (`parts`: point ids):
+
+    nose, outline   cannot move suddenly: median over 9 frames, then a wide filter
+    brows           the same, with a narrower filter
+    lips            smoothed, but followed where they move by more than
+                    `threshold` times their usual noise
+    eyes            eyelids and irises move too briefly to tell from noise, so
+                    they are only lightly filtered
     """
     runs = _runs(np.isfinite(X[:, 0, 0]), stamps, window)
     out = X.copy()
     if not runs or window < 2:
         return out
     done = np.concatenate(runs)
+    per_frame = (1000 / 30) / float(np.median(np.diff(stamps)))
     centre = X.mean(axis=1, keepdims=True)
     shape = X - centre
     mean = np.median(shape[done], axis=0)
-    rigid = groups[-1] if groups else list(range(X.shape[1]))
-    for _ in range(3):                                   # rotation of the head per frame
+    # the head's rotation is read from the points that expressions do not move
+    still = parts["nose"] + parts["outline"] + parts["brows"]
+    still = still or list(range(X.shape[1]))
+    for _ in range(3):
         R = np.tile(np.eye(3), (len(X), 1, 1))
-        R[done] = _kabsch(np.broadcast_to(mean[rigid] - mean[rigid].mean(0), shape[done][:, rigid].shape),
-                          shape[done][:, rigid] - shape[done][:, rigid].mean(1, keepdims=True))
+        base = mean[still] - mean[still].mean(0)
+        seen = shape[done][:, still]
+        R[done] = _kabsch(np.broadcast_to(base, seen.shape), seen - seen.mean(1, keepdims=True))
         local = shape @ R                                # expression, head turn removed
         mean = np.median(local[done], axis=0)
         mean -= mean.mean(0)
     calm = tmp.smooth(local, runs, window)
     result = calm.copy()
-    for g in groups:
-        result[:, g] = follow_motion(local[:, g], calm[:, g], runs, threshold, cap_m=0.0012)
-    quick = list(quick)
-    if quick:
+    for names, median, sigma in ((("nose", "outline"), 9, 3.0), (("brows",), 7, 2.0)):
+        g = [i for name in names for i in parts[name]]
+        for r in runs if g else []:
+            x = median_filter(local[np.ix_(r, g)], size=(median, 1, 1), mode="nearest")
+            result[np.ix_(r, g)] = gaussian_filter1d(x, sigma * per_frame, axis=0, mode="nearest")
+    if parts["lips"]:
+        g = parts["lips"]
+        result[:, g] = follow_motion(local[:, g], calm[:, g], runs, threshold, cap_m=0.0015)
+    if parts["eyes"]:
+        g = parts["eyes"]
         for r in runs:
-            result[np.ix_(r, quick)] = uniform_filter1d(
-                uniform_filter1d(local[np.ix_(r, quick)], 2, axis=0, mode="nearest"),
-                2, axis=0, mode="nearest", origin=-1)          # weights 1 2 1
+            result[np.ix_(r, g)] = gaussian_filter1d(local[np.ix_(r, g)], 1.0 * per_frame,
+                                                     axis=0, mode="nearest")
     turn = tmp.smooth(R, runs, window)
-    U, _, Vt = np.linalg.svd(np.where(np.isfinite(turn), turn, np.eye(3)))
+    turn = np.where(np.isfinite(turn), turn, np.eye(3))
     place = tmp.smooth(centre, runs, window)
+    for r in runs:
+        turn[r] = gaussian_filter1d(turn[r], 1.0 * per_frame, axis=0, mode="nearest")
+    U, _, Vt = np.linalg.svd(turn)
     out[done] = (place + result @ np.swapaxes(U @ Vt, 1, 2))[done]
     return out
 
@@ -292,7 +310,7 @@ def camera_meshes(cam):
 
 
 def export_skeleton(path, inputs, records, frames, cams, body, scene, scale, hand_edges, window=5,
-                    log=lambda msg: None, hand_smoothing=1.0, face_threshold=2.0, raw_body=None):
+                    log=lambda msg: None, hand_smoothing=1.0, face_threshold=3.0, raw_body=None, arm_shake_m=0.015):
     """body: (frames,33,3) smoothed joints in final world metres. `records`: raw
     input records per camera. `scale`: factor the pipeline applied to metres."""
     source = json.loads(inputs[0].read_text()).get("metadata", {}) \
@@ -305,7 +323,7 @@ def export_skeleton(path, inputs, records, frames, cams, body, scene, scale, han
     stamps = np.array([f.timestamp_ms for f in frames], float)
     F = len(frames)
     if raw_body is not None:
-        body = lively_arms(raw_body, body, stamps)
+        body = lively_arms(raw_body, body, stamps, arm_shake_m)
     parts, seen_by = {}, {}
     for side, (sl, wrist, _) in HANDS.items():
         # bone lengths of this person's hand, from all detections
@@ -365,16 +383,16 @@ def export_skeleton(path, inputs, records, frames, cams, body, scene, scale, han
                                         sigma_offset=4.0)
             if got is not None:
                 X[k] = got
-    groups, taken = [], set()
-    for keys in (("eyelid", "iris"), ("left_eyebrow",), ("right_eyebrow",), ("lip",)):
-        g = sorted({new_id for new_id, i in enumerate(ids) for name, loop in face_contours.items()
-                    if i in loop and any(k in name.lower() for k in keys)} - taken)
-        taken |= set(g)
-        if g:
-            groups.append(g)
-    quick = groups.pop(0) if groups else []
-    groups.append([j for j in range(len(ids)) if j not in taken])          # outline and nose: last
-    parts["face"] = smooth_face(X, stamps, groups, window, face_threshold, quick)
+    keys = {"eyes": ("eyelid", "iris"), "brows": ("eyebrow",), "lips": ("lip",),
+            "nose": ("nose", "nostril")}
+    face_parts, taken = {}, set()
+    for part, words in keys.items():
+        face_parts[part] = sorted({new_id for new_id, i in enumerate(ids)
+                                   for name, loop in face_contours.items()
+                                   if i in loop and any(w in name.lower() for w in words)} - taken)
+        taken |= set(face_parts[part])
+    face_parts["outline"] = [j for j in range(len(ids)) if j not in taken]
+    parts["face"] = smooth_face(X, stamps, face_parts, window, face_threshold)
     seen_by["face"] = used
 
     def point(p, extra=None):

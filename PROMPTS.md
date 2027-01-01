@@ -16,7 +16,8 @@
          2. [Message 2b.2: Recover lost fine hand motion](#message-2b2-recover-lost-fine-hand-motion)
          3. [Message 2b.3: Anatomy-aware finger denoising](#message-2b3-anatomy-aware-finger-denoising)
          4. [Message 2b.4: Verify natural motion is preserved](#message-2b4-verify-natural-motion-is-preserved)
-         5. [Message 2b.5: Overlay skeleton on video](#message-2b5-overlay-skeleton-on-video)
+         5. [Message 2b.5: Refine hand and face constraints](#message-2b5-refine-hand-and-face-constraints)
+         6. [Message 2b.6: Overlay skeleton on video](#message-2b6-overlay-skeleton-on-video)
       4. [Chat 3: VGGT-Omega - Camera params and DepthMaps](#chat-3-vggt-omega---camera-params-and-depthmaps)
          1. [Message 3.1: VGGT-Omega experiment results](#message-31-vggt-omega-experiment-results)
          2. [Message 3.2: Inference notebook to script/module VGGT-Omega](#message-32-inference-notebook-to-scriptmodule-vggt-omega)
@@ -174,7 +175,11 @@ sometimes people can intentionally form zig-zag finger poses where one joint is 
 for the face, different people obviously have different positions for the brows nose eyes etc relative to the head. is that still preserved? what do you mean the blinks are gone? i meant i dont care about putting too much effort in the lowering the noise in blinks. i dont want to just remove natural body information based on unnecesary hard rules.
 almost all of the frames now have a hand and/or face. what is happening to frames where there was no detection from any camera or many consecutive input frames with high noise or no detection?
 
-#### Message 2b.5: Overlay skeleton on video
+#### Message 2b.5: Refine hand and face constraints
+
+i think the constraints became too loose, i see fingers bending back too much and knuckles in extreme zigzag with each other. also what i said about unusual poses and zigzag fingers doesn't happen for split seconds, people have to intentionally bend that much and that is slow and rare too. i am capturing more noise with this range of motion. i dont want to filter out any natural or intentional movements and dont want to keep unnatural things happening. i am also seeing noise noticable in the face
+
+#### Message 2b.6: Overlay skeleton on video
 
 give me another module that takes the skeleton file and a video and creates a new video with the skeleton drawn on it, additional params like stride skip frames (same duration), speed up/down, crop specified corners or crop on a given hand (tracked) or face or a param to produce a grid instead
 if an original input landmarks file is specified, then just draw the image landmarks from it
@@ -214,6 +219,14 @@ another option to use mediapipe image landmarks and a given radius per landmark 
 ### Chat N-1: `viewer.html` - select and view 4dgs and any intermediate files
 
 the visualizer: just a single html/js file that has a file(s) selector, a side bar with different sections, each section has a control panel for the visualization parameters and a gallery of all the files that have been selected so far. select a specific file from the gallery list, and it will show up on the main viusalzer in the page body. a section for each kind of data type. so far i have videos, frames, mediapipe, vggt-omega. eventually i need the visualizer for 4D gaussian splats and that should be the eventual default. but i also want to be able to visualize intermediate data. video and frames are straight forward.
+
+- get file from path or URL (by default github release assets)
+- clear button to remove all files entered into the gallery or remove individual files
+- have a playlist that plays multiple objects together and has controls for each entry
+  - 'add' button next to the gallery entry to add something to playlist, and remove button in the playlist
+  - in the play list, have text boxes for traslation x,y,z, scale, and rotation angles for each entry in the playlist.
+  - allows to overlay mediapipe skeleton on vggt or 4dgs or whatever
+  - set time offeset, and loop when all finished, or set individual speeds, or button to sync all to t=0 or set same duration for all or individual durations
 
 the mediapipe outputs are stored as json. it contains world landmarks, image landmarks and segmentation masks. the image landmarks also have depth. so maybe two 3D plots (world, image) and one 2D image with segmentation mask and just x,y of image landmarks. the metadata key contains the vertex names and face landmarks contours. no need to plot all 400+ face landmarks, just the contours are enough. mediapipe is multistage detector so some frames do not have a detection either pose or hands etc so that needs to be handled. for connecting the pose landmarks and hand landmarks, use contours like: _______________
 

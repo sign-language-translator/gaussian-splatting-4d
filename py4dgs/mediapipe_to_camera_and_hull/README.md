@@ -27,6 +27,7 @@ per timestamp out.
 
 ## Draw the skeleton on a video
     python mp4dgs_overlay.py SCENE.skeleton3d.json VIDEO.mp4
+    python mp4dgs_overlay.py VIDEO.landmarks.json VIDEO.mp4   # input image landmarks as they are
 Options: `--speed`, `--stride`, `--start/--end`, `--crop x0 y0 x1 y1`,
 `--follow left-hand|right-hand|hands|face`, `--grid COLS[xROWS]` (a picture),
 `--parts`, `--height`, `--camera`, `-o`. See `--help`.
@@ -70,20 +71,22 @@ Face holds only the contour points; `metadata.vertices.face` gives their
 original MediaPipe ids and the contour indices are renumbered to match.
 
 Arms: the pipeline smooths the skeleton, which would flatten shakes faster than
-a few per second, so this file follows elbows and wrists where they clearly
-move. `out/frames/*.json` keep the plain smoothed values.
+a few per second, so this file follows elbows and wrists where they leave the
+smoothed path by more than `--arm-shake-cm` (default 1.5; 100 turns this off). `out/frames/*.json` keep the plain smoothed values.
 
 Hands (`mp4dgs_hand.py`) are fitted over the whole run of frames. Bone lengths
 are measured for each hand of each person and then held fixed, long fingers bend
 in one plane each, the ring and little finger side of the palm can cup, and
-joint ranges are wider than human ones. Within that, no pose is preferred.
+joints stay within human ranges. Unusual angles cost a little, so they show up
+only when the cameras consistently support them (`FREE_*` and `LOW`/`HIGH` in
+the module).
 `--hand-smoothing` (default 1): higher is steadier, lower keeps more quick
 motion.
 
-Face: the person's proportions come from the clip average. Head movement is
-smoothed like the body; eyes, brows, lips and the outline with the nose are each
-smoothed while still and follow the observations when they move.
-`--face-threshold` (default 2): lower keeps more motion and jitter.
+Face: the person's proportions come from the clip. Head movement is smoothed
+like the body. Relative to the head, nose and outline are smoothed hard, brows
+firmly, eyelids and irises lightly, and lips follow clear movements
+(`--face-threshold`, default 3: lower keeps more lip motion and jitter).
 
 A frame is left empty when no camera detects the part or the cameras disagree.
 Dropouts of up to `--max-gap-frames` (3) in one camera are interpolated.

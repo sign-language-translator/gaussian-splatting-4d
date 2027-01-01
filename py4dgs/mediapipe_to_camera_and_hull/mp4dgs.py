@@ -134,7 +134,9 @@ class Config:
     hint_sigma_deg: float = 45.0      # azimuth prior from camera names, 0 disables
     smooth_window: int = 5
     hand_smoothing: float = 1.0       # skeleton export: higher = steadier hands, less detail
-    face_threshold: float = 2.0       # skeleton export: face motion above this many noise
+    arm_shake_m: float = 0.015        # skeleton export: follow elbows/wrists where they leave the
+                                      # smoothed path by more than this (large = plain smoothing)
+    face_threshold: float = 3.0       # skeleton export: lip motion above this many noise
                                       # levels is left unsmoothed (large = always smooth)
     envelope: float = 1.6             # capsule radius factor bounding the hull
     windows: int = 6                  # for the camera noise analysis
@@ -1735,7 +1737,8 @@ def run(inputs, out_dir, metadata=None, videos=None, cfg=None, scale=("none", No
         out / scene["skeleton_file"], [Path(p) for p in inputs], seqs, frames, cams,
         smoothed[:, :N_POSE], clean(scene), s, HAND_EDGES, cfg.smooth_window, log=log,
         hand_smoothing=cfg.hand_smoothing,
-        face_threshold=cfg.face_threshold, raw_body=Xs[:, :N_POSE])
+        face_threshold=cfg.face_threshold, raw_body=Xs[:, :N_POSE],
+        arm_shake_m=cfg.arm_shake_m)
     (out / "scene.json").write_text(json.dumps(clean(scene), indent=1))
     log("done")
     return scene
@@ -1786,8 +1789,11 @@ def main(argv=None):
     ap.add_argument("--hand-smoothing", type=float, default=Config.hand_smoothing,
                     help="skeleton JSON: above 1 gives steadier hands, below 1 keeps more "
                          "quick finger motion (default 1)")
+    ap.add_argument("--arm-shake-cm", type=float, default=Config.arm_shake_m * 100,
+                    help="skeleton JSON: keep arm shakes bigger than about this (default 1.5); "
+                         "100 = smooth arms like the frame files")
     ap.add_argument("--face-threshold", type=float, default=Config.face_threshold,
-                    help="skeleton JSON: lower keeps more face motion and jitter (default 2)")
+                    help="skeleton JSON: lower keeps more lip motion and jitter (default 3)")
     ap.add_argument("--max-frames", type=int)
     ap.add_argument("--hull-every", type=int, default=1)
     a = ap.parse_args(argv)
@@ -1808,6 +1814,7 @@ def main(argv=None):
                  mask_dilate_px=a.mask_dilate_px, min_view_frac=a.min_view_frac,
                  calib_frames=a.calib_frames, silhouette_sigma=a.silhouette_sigma,
                  starts=a.starts, diagnostics=a.diagnostics, hand_smoothing=a.hand_smoothing, face_threshold=a.face_threshold,
+                 arm_shake_m=a.arm_shake_cm / 100,
                  joint_weights=json.loads(Path(a.weights).read_text()) if a.weights else None)
     scene = run(a.inputs, a.out, a.metadata, a.videos, cfg, scale, a.up, a.max_frames, a.hull_every,
                 a.reference, a.sync, a.camera_estimate, a.save_images)

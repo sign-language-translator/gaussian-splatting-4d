@@ -2,9 +2,9 @@
 
 Bone lengths are fixed (measured per person and hand, from the data) and each of
 the four long fingers bends in one plane: a knuckle that bends and spreads, and
-two hinge joints. The ring and little finger side of the palm can cup. The
-joint ranges are wider than human ones, so they only rule out gross errors, and
-no joint is tied to another: any pose inside them is as good as any other.
+two hinge joints. The ring and little finger side of the palm can cup. Joints
+stay within human ranges; unusual but possible angles cost a little, so they
+appear when the cameras consistently show them.
 What is left is smoothed over time on the joint angles; all frames are solved
 together, so a change is believed when the cameras keep supporting it.
 
@@ -21,14 +21,24 @@ FINGERS = [5, 9, 13, 17]                         # MCP of each long finger
 # thumb (two directions, twist, mcp, ip, mcp sideways), palm cup (ring, pinky),
 # then a 2D offset per camera
 ROT, POS, ANG, THUMB, CUP = slice(0, 3), slice(3, 6), slice(6, 22), slice(22, 28), slice(28, 30)
+PIP, DIP = slice(8, 22, 4), slice(9, 22, 4)
 NQ = 30
 DEG = np.pi / 180
 
-LOW = np.r_[np.tile([-35, -45, -20, -30], 4), [-75, -75, -100, -40, -50, -35], [-15, -15]] * DEG
-HIGH = np.r_[np.tile([35, 115, 120,  95], 4), [75, 75, 100, 90, 100, 35], [30, 45]] * DEG
+# Human joint ranges, in degrees, per long finger (spread, knuckle, middle, tip),
+# thumb (two directions, twist, mcp, ip, mcp sideways) and palm cup (ring, pinky).
+# Inside FREE every angle costs the same. Between FREE and LIMIT a pose needs the
+# cameras to insist on it. Beyond LIMIT it is practically excluded.
+FREE_LOW = np.r_[np.tile([-18, -15, 0, -5], 4), [-60, -60, -60, -5, -10, -8], [0, 0]] * DEG
+FREE_HIGH = np.r_[np.tile([18, 95, 110, 80], 4), [60, 60, 60, 65, 80, 8], [12, 20]] * DEG
+LOW = np.r_[np.tile([-30, -30, -10, -10], 4), [-75, -75, -90, -20, -35, -20], [-5, -5]] * DEG
+HIGH = np.r_[np.tile([30, 100, 115, 90], 4), [75, 75, 90, 80, 95, 20], [20, 30]] * DEG
 REST = np.r_[np.tile([0, 20, 25, 15], 4), [0, 0, 0, 15, 15, 0], [0, 0]] * DEG
-# very weak: only decides what the cameras cannot see at all
-REST_SIGMA = np.r_[np.tile([40, 120, 120, 120], 4), [60, 60, 60, 90, 90, 25], [20, 25]] * DEG
+# weak: only decides what the cameras cannot see well
+REST_SIGMA = np.r_[np.tile([25, 80, 80, 80], 4), [60, 60, 45, 60, 60, 12], [10, 12]] * DEG
+# the tip joint normally bends along with the middle one: free within this much
+TIP_SLACK = 25 * DEG
+
 
 # how much each quantity normally changes its velocity between two frames at 30 fps
 ACC_ROT, ACC_POS, ACC_OFFSET_PX = 0.27, 0.008, 1.5
@@ -209,8 +219,11 @@ def fit_sequence(cams, hand, rough, views, anchors, dt_ms, smoothing=1.0, sigma_
         other = np.c_[(X[:, 0] - anchors) / sigma_anchor,
                       q[:, NQ:] / (sigma_offset * np.repeat(px, 2)),
                       (a - REST) / REST_SIGMA,
-                      np.maximum(a - HIGH, 0) / (4 * DEG),
-                      np.maximum(LOW - a, 0) / (4 * DEG)]
+                      np.maximum(a - FREE_HIGH, 0) / (10 * DEG),
+                      np.maximum(FREE_LOW - a, 0) / (10 * DEG),
+                      np.maximum(a - HIGH, 0) / (2 * DEG),
+                      np.maximum(LOW - a, 0) / (2 * DEG),
+                      np.maximum(np.abs(q[:, DIP] - 0.67 * q[:, PIP]) - TIP_SLACK, 0) / (8 * DEG)]
         return r2, r3, other
 
     def weights(r2, r3):                        # robust: outlying points count less
