@@ -21,6 +21,7 @@
       4. [Chat 3: VGGT-Omega - Camera params and DepthMaps](#chat-3-vggt-omega---camera-params-and-depthmaps)
          1. [Message 3.1: VGGT-Omega experiment results](#message-31-vggt-omega-experiment-results)
          2. [Message 3.2: Inference notebook to script/module VGGT-Omega](#message-32-inference-notebook-to-scriptmodule-vggt-omega)
+         3. [Message 3.2: Improvements to the inference module](#message-32-improvements-to-the-inference-module)
       5. [Chat 4: Video Based Parameter Estimation](#chat-4-video-based-parameter-estimation)
       6. [Chat 5: SAM 3 for better segmentation](#chat-5-sam-3-for-better-segmentation)
       7. [Chat 6: Combining params from different approaches](#chat-6-combining-params-from-different-approaches)
@@ -191,6 +192,34 @@ if an original input landmarks file is specified, then just draw the image landm
 I experimented with VGGT-omega (1B) which returns the depth map and camera intrinsics/extrinsics from any number of images. in the experiments, i selected 4 timestamps from the total duration and gathered one frame from each of the 4 cameras. on local machine, it took 12 minutes to process 16 frames (4 timestamps x 4 cameras) and 10-40 seconds for 4 frames (1 timestamp x 4 cameras). the model outputs depthmap and camera params for each frame and all were saved in safetensors with the frame name (timestamp, camera, scene etc) in metadata as a list of strings. the model also resizes the frames and the depth map is the same dimension. the resized inputs are also saved in the safetensor and the original input resolution as well. the depthmaps and the images can be used to initialize the 4dgs pointclouds maybe for each timestamp or maybe all combined. the cameras params are slightly different for each frame from the same camera and need to be averaged or something across time per camera. the depthmaps come with a confidence score which were min-max normalized to 0-255 and converted to uint8 but each frame's min and max depth_conf was saved as flaot32 (original model output dtype). upon visualization, it seems the conf is lowest near the edges of the person and when projected to 3d, those pixels float in between the person and the background. conf is also low on the arm in frames it has motion blur.
 
 the output scale is not metric, MapAnything model produces a prediction for the scale in meters (alongside other camera parameters and other outputs) that can be applied but the model was too heavy to run on my laptop.
+
+#### Message 3.2: Inference notebook to script/module VGGT-Omega
+
+i have attached a notebook i use to infer a vggt-omega model that takes pictures from various camera angles and predicts the camera params and stuff. i want to process videos that are time syncronized and pointed towards the same subject. i take frames from some timestamps and pass all of them to the model at once (model takes (Batch, frames, channels, height, width) or something point is that a group of images belonging one scene are passed together and batch dimension is when you have multiple independent scenes. 
+
+i want you to create a python script that i'll pass the videos list to and some way to specify different cameras per scene. in the notebook i am using a rule on the filename that is specific to my dataset but script should be more structured and professional. i want to be able to specify multiple scenes at once tho because i dont wanna load the model again and again for if i call the script as a new process for every scene. it is a 1B model and i'll have 8-15GB ram so yeah default batch size should be 1.
+i also want a dataloader that prefetches the next images while the model is processing current batch. so loader will check the video path, extract frames from all cameras into a specified temporary directory for that scene. all cameras/videos of that scene will have independent threads to extract frames. once all frames are in the directory, it will load and preprocess with the vggt's function, and when the model needs it , it will return. when model is done saving the output for a scene, the temporary frame directory of that scene should be deleted to free up storage
+output dir can be set through the script and have an additional argument to archive/compress/zip those files to a given name and and additional flag that deletes the original outputed files after they have been moved to the archive.
+if there are multiple GPUs available, I should be able to specify idk gpu ids or something and data should be on processed on multiple in parallel (i think it is okay if you copy the full model on both gpus and pass different scenes to each)
+i should be able to specify the timestamp scheme, either the specific times or number of evenly spaced stamps. the loader should decide the timestamps based on the duration of the shortest video, not the first video like i did. timestamps
+
+feel free to fix any bugs in my code and use understandable variable names
+
+to process, i'll just call the script locally via terminal or in a colab/kaggle notebook
+
+#### Message 3.2: Improvements to the inference module
+
+if not using default model precision, then include used precision in the metadata 
+also include actual GPU name in metadata (if using multiple gpus on the machine then it should be the one that processed the scene)
+
+i was using fp16 in my notebook because the inference code from readme couldn't process more than 6 images at a time on kaggle and with autocast, i could process 64 images together in 55 sec at fp16 and in 3.5 minutes at fp32 , explain how the script decides the precision or autocast etc
+
+for using threading to extract the frames from videos, i thought of launching one thread per camera/video  each reading all timestamps in ascending order and then returning, if multiple threads are asking each video for a different timestamp, wouldn't seek take too much time goinf back and forth for random threads? and locking issues? idk i'm no expert in threads or video processing.. which way is better? also what is exact seek in the script and why does it say that it is slower
+
+also is it better to (by default) prefetch batch_size * n_gpus
+
+also allow me to specify the specific timestamps as fraction of duration [0,1] as well (duration of the shortest camera).
+add a flag to include the timestamps in the file name scene_t=0.123,1.567.vggt-omega-1b-512.safetensors
 
 ### Chat 4: Video Based Parameter Estimation
 
